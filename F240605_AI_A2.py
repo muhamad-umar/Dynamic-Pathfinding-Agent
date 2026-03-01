@@ -257,18 +257,31 @@ class App:
         # LEFT: calculation / step log panel
         self._build_left_panel(body)
 
-        # CENTRE: grid canvas
+        # CENTRE: grid canvas with scrollbars
         centre = tk.Frame(body, bg=BG_DARK)
         centre.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=6)
-        self.canvas = tk.Canvas(centre,
-            width  = self.cols*self.cell_size,
-            height = self.rows*self.cell_size,
-            bg=BG_MAIN, highlightthickness=0)
-        self.canvas.pack(padx=4, pady=4)
-        self.canvas.bind("<Button-1>",  self._on_lclick)
-        self.canvas.bind("<B1-Motion>", self._on_ldrag)
-        self.canvas.bind("<Button-3>",  self._on_rclick)
-        self.canvas.bind("<B3-Motion>", self._on_rdrag)
+
+        hbar = tk.Scrollbar(centre, orient=tk.HORIZONTAL,
+                            bg=BG_PANEL, troughcolor=BG_DARK, width=10, relief=tk.FLAT)
+        hbar.pack(side=tk.BOTTOM, fill=tk.X)
+        vbar = tk.Scrollbar(centre, orient=tk.VERTICAL,
+                            bg=BG_PANEL, troughcolor=BG_DARK, width=10, relief=tk.FLAT)
+        vbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.canvas = tk.Canvas(centre, bg=BG_MAIN, highlightthickness=0,
+                                xscrollcommand=hbar.set, yscrollcommand=vbar.set)
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(4,0), pady=4)
+        hbar.config(command=self.canvas.xview)
+        vbar.config(command=self.canvas.yview)
+
+        self.canvas.bind("<Button-1>",         self._on_lclick)
+        self.canvas.bind("<B1-Motion>",        self._on_ldrag)
+        self.canvas.bind("<Button-3>",         self._on_rclick)
+        self.canvas.bind("<B3-Motion>",        self._on_rdrag)
+        self.canvas.bind("<MouseWheel>",       self._on_mousewheel)
+        self.canvas.bind("<Shift-MouseWheel>", self._on_shift_mousewheel)
+        self.canvas.bind("<Button-4>",         lambda e: self.canvas.yview_scroll(-1,"units"))
+        self.canvas.bind("<Button-5>",         lambda e: self.canvas.yview_scroll(1,"units"))
 
         # RIGHT: controls + metrics
         self._build_right_panel(body)
@@ -333,11 +346,43 @@ class App:
         lbl.pack(side=tk.RIGHT)
         return lbl
 
-    # ── RIGHT PANEL ──────────────────────
+    # ── RIGHT PANEL (scrollable) ─────────
     def _build_right_panel(self, parent):
-        pnl = tk.Frame(parent, bg=BG_PANEL, width=220)
-        pnl.pack(side=tk.RIGHT, fill=tk.Y, padx=(6,0))
-        pnl.pack_propagate(False)
+        # Outer container
+        outer = tk.Frame(parent, bg=BG_PANEL, width=220)
+        outer.pack(side=tk.RIGHT, fill=tk.Y, padx=(6,0))
+        outer.pack_propagate(False)
+
+        # Scrollbar
+        sb = tk.Scrollbar(outer, orient=tk.VERTICAL,
+                          bg=BG_PANEL, troughcolor=BG_DARK, width=8, relief=tk.FLAT)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        # Canvas that holds the inner frame
+        scroll_canvas = tk.Canvas(outer, bg=BG_PANEL, highlightthickness=0,
+                                  yscrollcommand=sb.set)
+        scroll_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.config(command=scroll_canvas.yview)
+
+        # Inner frame — all widgets go here
+        pnl = tk.Frame(scroll_canvas, bg=BG_PANEL)
+        win_id = scroll_canvas.create_window((0,0), window=pnl, anchor="nw")
+
+        # Resize inner frame width when canvas resizes
+        def _on_canvas_resize(e):
+            scroll_canvas.itemconfig(win_id, width=e.width)
+        scroll_canvas.bind("<Configure>", _on_canvas_resize)
+
+        # Update scrollregion when inner frame changes size
+        def _on_frame_resize(e):
+            scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all"))
+        pnl.bind("<Configure>", _on_frame_resize)
+
+        # Mouse-wheel support on sidebar
+        def _wheel(e):
+            scroll_canvas.yview_scroll(int(-1*(e.delta/120)), "units")
+        scroll_canvas.bind("<MouseWheel>", _wheel)
+        pnl.bind("<MouseWheel>", _wheel)
 
         self._sec(pnl, "GRID CONFIG")
         self._slider(pnl, "Rows",     self.rows_var,  5, 40)
@@ -486,6 +531,9 @@ class App:
     # ─────────────────────────────────────
     def _draw_grid(self):
         self.canvas.delete("all")
+        w = self.cols * self.cell_size
+        h = self.rows * self.cell_size
+        self.canvas.config(scrollregion=(0, 0, w, h))
         cs  = self.cell_size
         pad = 1
         show = self.show_scores.get() and cs >= 36
@@ -542,16 +590,18 @@ class App:
                     fnt_b = max(7, cs//4)
 
                     if alg == "A*":
-                        # top-left: g,  top-right: h,  centre: f
-                        self.canvas.create_text(x1+5, y1+4,
-                            text=f"g:{g}", fill=tc,
-                            font=("Consolas", fnt_s), anchor="nw")
-                        self.canvas.create_text(x2-5, y1+4,
-                            text=f"h:{h_}", fill="#F9A8D4",
-                            font=("Consolas", fnt_s), anchor="ne")
+                        # top: h(n)
+                        self.canvas.create_text(cx, y1+5,
+                            text=f"h: {h_}", fill="#F9A8D4",
+                            font=("Consolas", fnt_s), anchor="n")
+                        # middle: f(n) big
                         self.canvas.create_text(cx, cy,
                             text=str(f_), fill=ACCENT3,
-                            font=("Consolas", fnt_b, "bold"))
+                            font=("Consolas", fnt_b, "bold"), anchor="center")
+                        # bottom: g(n)
+                        self.canvas.create_text(cx, y2-5,
+                            text=f"g: {g}", fill=tc,
+                            font=("Consolas", fnt_s), anchor="s")
                     else:
                         # GBFS: just h in centre
                         self.canvas.create_text(cx, y1+4,
@@ -580,8 +630,11 @@ class App:
     #  CANVAS MOUSE EVENTS
     # ─────────────────────────────────────
     def _cell(self, e):
-        c = e.x // self.cell_size
-        r = e.y // self.cell_size
+        # Adjust for canvas scroll offset
+        x = self.canvas.canvasx(e.x)
+        y = self.canvas.canvasy(e.y)
+        c = int(x // self.cell_size)
+        r = int(y // self.cell_size)
         return (r,c) if 0<=r<self.rows and 0<=c<self.cols else None
 
     def _edit(self, cell):
@@ -601,6 +654,17 @@ class App:
         if cell and not self.running and not self.replaying:
             self.grid.walls.discard(cell); self._draw_grid()
 
+    def _on_mousewheel(self, e):
+        if e.num == 4:
+            self.canvas.yview_scroll(-1, "units")
+        elif e.num == 5:
+            self.canvas.yview_scroll(1, "units")
+        else:
+            self.canvas.yview_scroll(int(-1*(e.delta/120)), "units")
+
+    def _on_shift_mousewheel(self, e):
+        self.canvas.xview_scroll(int(-1*(e.delta/120)), "units")
+
     def _on_lclick(self, e): self._edit(self._cell(e))
     def _on_ldrag(self,  e): self._edit(self._cell(e))
     def _on_rclick(self, e): self._erase(self._cell(e))
@@ -616,8 +680,7 @@ class App:
         self.cols = self.cols_var.get()
         self.grid = Grid(self.rows, self.cols)
         self.grid.random_maze(self.dens_var.get()/100)
-        self.canvas.config(width=self.cols*self.cell_size,
-                           height=self.rows*self.cell_size)
+        self._update_scroll_region()
         self._draw_grid()
 
     def _clear_grid(self):
@@ -626,9 +689,13 @@ class App:
         self.rows = self.rows_var.get()
         self.cols = self.cols_var.get()
         self.grid = Grid(self.rows, self.cols)
-        self.canvas.config(width=self.cols*self.cell_size,
-                           height=self.rows*self.cell_size)
+        self._update_scroll_region()
         self._draw_grid()
+
+    def _update_scroll_region(self):
+        w = self.cols * self.cell_size
+        h = self.rows * self.cell_size
+        self.canvas.config(scrollregion=(0, 0, w, h))
 
     def _on_alg_change(self):
         alg = self.algorithm.get()
